@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -142,10 +143,20 @@ def apply(raw: mne.io.BaseRaw, decisions: dict, ica: ICA | None) -> mne.io.BaseR
     return out
 
 
-def _stem(path: Path) -> str:
-    """Keep BIDS entities when the input name has them."""
-    name = path.name.split(".")[0]
-    return re.sub(r"_eeg$", "", name)
+_ENTITY = re.compile(r"(?:^|_)(sub|ses|task)-([a-zA-Z0-9]+)")
+_BIDS_TYPES = {"stim": "TRIG", "bio": "MISC"}
+
+
+def _layout(path: Path, out_dir: Path) -> tuple[str, Path, dict]:
+    """File stem, folder and BIDS entities. A BIDS-named input gets the sub-*/ses-*/eeg folders."""
+    stem = re.sub(r"_eeg$", "", path.name.split(".")[0])
+    ents = dict(_ENTITY.findall(stem))
+    if "sub" not in ents or "task" not in ents:
+        return stem, out_dir, ents
+    folder = out_dir / f"sub-{ents['sub']}"
+    if "ses" in ents:
+        folder /= f"ses-{ents['ses']}"
+    return stem, folder / "eeg", ents
 
 
 def _channels_tsv(raw: mne.io.BaseRaw, clean: mne.io.BaseRaw, decisions: dict, reasons: dict) -> str:
@@ -153,20 +164,23 @@ def _channels_tsv(raw: mne.io.BaseRaw, clean: mne.io.BaseRaw, decisions: dict, r
     bads = set(decisions["bad_channels"])
     for name, kind in zip(clean.ch_names, clean.get_channel_types(), strict=True):
         unit = "V" if kind in ("eeg", "eog", "ecg", "emg") else "n/a"
+        kind = _BIDS_TYPES.get(kind, kind.upper())
         if name not in bads:
-            rows.append(f"{name}\t{kind.upper()}\t{unit}\tgood\tn/a")
+            rows.append(f"{name}\t{kind}\t{unit}\tgood\tn/a")
             continue
         why = " ".join(reasons.get(name, [])) or "Marked bad in review."
         if name not in clean.info["bads"]:
             why = f"Interpolated. {why}"
-        rows.append(f"{name}\t{kind.upper()}\t{unit}\tbad\t{why}")
+        rows.append(f"{name}\t{kind}\t{unit}\tbad\t{why}")
     return "\n".join(rows) + "\n"
 
 
-def _sidecar(raw: mne.io.BaseRaw, decisions: dict) -> dict:
+def _sidecar(raw: mne.io.BaseRaw, decisions: dict, task: str) -> dict:
     f = decisions["filters"]
     filters = {"HighPass": f["l_freq"], "LowPass": f["h_freq"], "Notch": f["notch"]}
     return {
+        "TaskName": task,
+        "Description": "Cleaned with eeg-copilot after review. Decisions and reasons are in the desc-copilot log.",
         "SamplingFrequency": raw.info["sfreq"],
         "EEGReference": "average",
         "SoftwareFilters": {"FIR (MNE-Python, zero-phase)": {k: v for k, v in filters.items() if v}},
@@ -220,24 +234,43 @@ def export(
 ) -> dict[str, str]:
     """Write cleaned data, channel status, the decision record and a report."""
     path, out_dir = Path(path), Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stem = _stem(path)
+    stem, folder, ents = _layout(path, out_dir)
+    folder.mkdir(parents=True, exist_ok=True)
     clean = apply(raw, decisions, ica)
     reasons = {c["name"]: c["reasons"] for c in proposals.get("channels", [])}
     files = {
-        "data": out_dir / f"{stem}_desc-clean_eeg.vhdr",
-        "channels": out_dir / f"{stem}_desc-clean_channels.tsv",
-        "sidecar": out_dir / f"{stem}_desc-clean_eeg.json",
-        "record": out_dir / f"{stem}_desc-copilot_log.json",
-        "report": out_dir / f"{stem}_desc-copilot_report.html",
+        "data": folder / f"{stem}_desc-clean_eeg.vhdr",
+        "channels": folder / f"{stem}_desc-clean_channels.tsv",
+        "sidecar": folder / f"{stem}_desc-clean_eeg.json",
+        "record": folder / f"{stem}_desc-copilot_log.json",
+        "report": folder / f"{stem}_desc-copilot_report.html",
     }
-    mne.export.export_raw(files["data"], clean, fmt="brainvision", overwrite=True, verbose="error")
+    with warnings.catch_warnings():  # pybv warns that trigger and misc channels have no voltage unit
+        warnings.simplefilter("ignore", UserWarning)
+        mne.export.export_raw(files["data"], clean, fmt="brainvision", overwrite=True, verbose="error")
     files["channels"].write_text(_channels_tsv(raw, clean, decisions, reasons))
-    files["sidecar"].write_text(json.dumps(_sidecar(clean, decisions), indent=2))
+    files["channels"].with_suffix(".json").write_text(
+        json.dumps(
+            {"Description": "Channel status after review. status_description gives the reason for each bad channel."},
+            indent=2,
+        )
+    )
+    files["sidecar"].write_text(json.dumps(_sidecar(clean, decisions, ents.get("task", "n/a")), indent=2))
     if ica is not None:
-        files["ica"] = out_dir / f"{stem}_desc-copilot_ica.fif"
+        files["ica"] = folder / f"{stem}_desc-copilot_ica.fif"
         ica.save(files["ica"], overwrite=True, verbose="error")
 
+    # The log, report and ICA are not BIDS file types, so the validator is told to skip them.
+    ignore = out_dir / ".bidsignore"
+    if not ignore.exists():
+        ignore.write_text("*_desc-copilot_*\n")
+    readme = out_dir / "README.md"
+    if not readme.exists():
+        readme.write_text(
+            "# eeg-copilot derivatives\n\nEEG cleaned with eeg-copilot "
+            "(https://github.com/Sophie-S-Z/eeg-copilot). Each recording has a `desc-copilot_log.json` "
+            "with every decision and its reason, and a `desc-copilot_report.html`.\n"
+        )
     description = out_dir / "dataset_description.json"
     if not description.exists():
         description.write_text(

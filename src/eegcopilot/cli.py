@@ -12,7 +12,11 @@ import mne
 
 
 def _out_dir(path: Path, out: str | None) -> Path:
-    return Path(out) if out else path.parent / "derivatives" / "eeg-copilot"
+    """--out, or derivatives/eeg-copilot in the BIDS dataset that holds the file, or beside the file."""
+    if out:
+        return Path(out)
+    root = next((p for p in path.resolve().parents if (p / "dataset_description.json").exists()), path.parent)
+    return root / "derivatives" / "eeg-copilot"
 
 
 def review(args) -> None:

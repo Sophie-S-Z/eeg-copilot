@@ -50,17 +50,17 @@ eeg-copilot run sub-01_task-rest_eeg.edf --decisions sub-01_task-rest_desc-copil
 
 The second form replays a review into `replay/` beside the log. It stops if the input file is not the one in the log.
 
-Outputs go to `derivatives/eeg-copilot/` beside the input file. Use `--out DIR` to change it.
+Outputs go to `derivatives/eeg-copilot/` at the root of the BIDS dataset that holds the file, or beside the file when it is not in one. Use `--out DIR` to change it. A file with BIDS names (`sub-*_task-*`) gets the `sub-*/ses-*/eeg/` folders, and the result passes the BIDS validator (3.1.1) with no errors.
 
 | File | Contents |
 | --- | --- |
 | `*_desc-clean_eeg.vhdr`, `.vmrk`, `.eeg` | Clean data, average reference, with bad segments as `BAD_copilot` markers |
-| `*_desc-clean_channels.tsv` | Status of each channel, with the reason for each bad one |
+| `*_desc-clean_channels.tsv`, `.json` | Status of each channel, with the reason for each bad one |
 | `*_desc-clean_eeg.json` | Sampling rate, reference and filters |
 | `*_desc-copilot_log.json` | Every decision, the proposals, the file fingerprint and the software versions |
 | `*_desc-copilot_ica.fif` | The fitted ICA, so a replay does not depend on the random seed or the platform |
 | `*_desc-copilot_report.html` | Decisions, spectra before and after, and the removed components |
-| `dataset_description.json` | BIDS derivative description |
+| `dataset_description.json`, `README.md`, `.bidsignore` | BIDS derivative description. The log, report and ICA are not BIDS file types, so `.bidsignore` lists them |
 
 ## What it does
 
@@ -96,7 +96,7 @@ The review works the same without it. The model is Claude Opus 5.6, which needs 
 
 - The proposals suit scalp EEG with 16 or more channels. For a few bipolar channels (for example sleep EDF files), use the channel and segment steps and skip ICA.
 - The whole recording stays in memory. Very long, dense recordings (several hours at high channel counts) need more memory than a laptop has.
-- The output follows BIDS derivative naming. It is not checked with the BIDS validator.
+- The validator gives one warning: `dataset_description.json` has no `Authors`. Add your names there before you share the dataset.
 - One recording per review screen. Use `eeg-copilot run` for batches.
 
 ## Develop

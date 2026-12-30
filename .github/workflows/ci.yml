@@ -19,8 +19,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
+      - uses: denoland/setup-deno@v2
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
       - run: pip install -e ".[dev,planner]"
       - run: ruff check .
       - run: ruff format --check .
       - run: node --check src/eegcopilot/static/app.js
       - run: pytest -q
+      - name: Check the export with the BIDS validator
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: |
+          python tests/bids_example.py /tmp/bids
+          eeg-copilot run /tmp/bids/sub-01/eeg/sub-01_task-rest_eeg.fif
+          deno run -A jsr:@bids/validator /tmp/bids/derivatives/eeg-copilot

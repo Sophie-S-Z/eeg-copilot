@@ -86,6 +86,7 @@ def test_segments_over_merges_consecutive_windows():
 def test_run_then_replay_gives_the_same_data(recording, tmp_path, capsys):
     out1, out2 = tmp_path / "first", tmp_path / "second"
     main(["run", str(recording), "--out", str(out1)])
+    out1, out2 = out1 / "sub-01" / "eeg", out2 / "sub-01" / "eeg"  # BIDS folders for a BIDS-named input
     log = out1 / "sub-01_task-rest_desc-copilot_log.json"
     record = json.loads(log.read_text())
     assert record["input"]["sha256"] == detect.sha256(recording)
@@ -101,7 +102,8 @@ def test_run_then_replay_gives_the_same_data(recording, tmp_path, capsys):
     tsv = (out1 / "sub-01_task-rest_desc-clean_channels.tsv").read_text()
     assert "T7\tEEG\tV\tbad\tInterpolated." in tsv
 
-    main(["run", str(recording), "--decisions", str(log), "--out", str(out2)])
+    assert (tmp_path / "first" / "dataset_description.json").exists()
+    main(["run", str(recording), "--decisions", str(log), "--out", str(out2.parents[1])])
     a = mne.io.read_raw_brainvision(out1 / "sub-01_task-rest_desc-clean_eeg.vhdr", verbose="error").get_data()
     b = mne.io.read_raw_brainvision(out2 / "sub-01_task-rest_desc-clean_eeg.vhdr", verbose="error").get_data()
     np.testing.assert_allclose(a, b, rtol=0, atol=1e-15)  # volts; replay matches to rounding
@@ -109,7 +111,7 @@ def test_run_then_replay_gives_the_same_data(recording, tmp_path, capsys):
 
 def test_replay_refuses_a_different_file(recording, tmp_path):
     main(["run", str(recording), "--out", str(tmp_path), "--no-ica"])
-    log = tmp_path / "sub-01_task-rest_desc-copilot_log.json"
+    log = tmp_path / "sub-01" / "eeg" / "sub-01_task-rest_desc-copilot_log.json"
     other = tmp_path / "other_eeg.fif"
     raw = mne.io.read_raw_fif(recording, preload=True, verbose="error")
     raw._data[0] += 1e-6
