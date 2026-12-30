@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>eeg-copilot</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="file">
+      <h1 id="file-name">Loading…</h1>
+      <p id="file-meta" class="meta"></p>
+    </div>
+    <div class="bar-actions">
+      <button id="btn-fingerprint" class="quiet" type="button">Fingerprint</button>
+      <button id="btn-review" class="quiet" type="button" title="Send the text fingerprint, never the signal, to Claude for a second opinion">Second opinion</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <nav class="steps" aria-label="Review steps">
+      <ol>
+        <li><button data-step="channels" type="button"><span class="n">1</span><span class="t">Channels</span><span class="c" id="count-channels"></span></button></li>
+        <li><button data-step="components" type="button"><span class="n">2</span><span class="t">Components</span><span class="c" id="count-components"></span></button></li>
+        <li><button data-step="segments" type="button"><span class="n">3</span><span class="t">Segments</span><span class="c" id="count-segments"></span></button></li>
+        <li><button data-step="export" type="button"><span class="n">4</span><span class="t">Export</span><span class="c" id="count-export"></span></button></li>
+      </ol>
+      <p class="keys">
+        <kbd>←</kbd><kbd>→</kbd> move<br>
+        <kbd>+</kbd><kbd>−</kbd> scale<br>
+        <kbd>C</kbd> before / after
+      </p>
+    </nav>
+
+    <section class="viewer" aria-label="Signal">
+      <div class="toolbar">
+        <div class="seg" role="radiogroup" aria-label="View">
+          <button data-view="raw" type="button" role="radio">Before</button>
+          <button data-view="clean" type="button" role="radio">After ICA</button>
+          <button data-view="sources" type="button" role="radio">Components</button>
+        </div>
+        <div class="seg" role="radiogroup" aria-label="Window">
+          <button data-dur="5" type="button" role="radio">5 s</button>
+          <button data-dur="10" type="button" role="radio">10 s</button>
+          <button data-dur="30" type="button" role="radio">30 s</button>
+        </div>
+        <span id="scale-label" class="readout"></span>
+        <span id="cursor-label" class="readout grow"></span>
+        <span id="hint" class="hint"></span>
+      </div>
+      <div class="plot">
+        <canvas id="traces" tabindex="0" aria-label="EEG traces. Arrow keys move in time."></canvas>
+        <div id="plot-status" class="plot-status" hidden></div>
+      </div>
+      <canvas id="overview" aria-label="Whole recording. Click to jump."></canvas>
+    </section>
+
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </main>
+
+  <dialog id="dlg-fingerprint">
+    <form method="dialog">
+      <header>
+        <h2>Recording fingerprint</h2>
+        <p>This text is all the second opinion sees. It holds no signal samples.</p>
+      </header>
+      <pre id="fingerprint-text"></pre>
+      <footer>
+        <button id="btn-copy" type="button" class="quiet">Copy</button>
+        <button value="close" class="primary">Close</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

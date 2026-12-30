@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "eeg-copilot"
+version = "0.1.0"
+description = "Review proposed bad channels, segments and ICA components, then export clean EEG with a full record."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Sophie Zhang" }]
+keywords = ["EEG", "MNE", "preprocessing", "ICA", "BIDS"]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Medical Science Apps.",
+  "Programming Language :: Python :: 3",
+]
+dependencies = [
+  "mne>=1.8",
+  "autoreject>=0.4.3",
+  "mne-icalabel>=0.7",
+  "onnxruntime>=1.17",
+  "python-picard>=0.8",
+  "pybv>=0.7.5",
+  "matplotlib>=3.8",
+  "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+planner = ["anthropic>=0.75", "pydantic>=2"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+eeg-copilot = "eegcopilot.cli:main"
+
+[project.urls]
+Source = "https://github.com/Sophie-S-Z/eeg-copilot"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eegcopilot"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
