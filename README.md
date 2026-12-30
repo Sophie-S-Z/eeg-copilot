@@ -13,7 +13,7 @@ Most EEG cleaning happens in one of two ways. A person scrolls through the data 
 - **Proposals with reasons.** "T10: high-frequency noise above 50 Hz (robust z 6.6, limit 5)" tells you what to check. A bare list of channel names does not.
 - **Fast review.** Click a channel name to mark it bad. Click a component card to keep or remove it. Drag across the traces to add a bad segment. Press C to compare before and after ICA.
 - **Blinks are corrected, not cut.** ICA runs before the segment search, so the search sees the corrected data. A blink-heavy recording keeps its data.
-- **Exact replay.** The log holds every decision and the SHA-256 of the input file, and the fitted ICA is saved beside it. `eeg-copilot run FILE --decisions LOG` rebuilds the output for a reviewer or a co-author. With the same software versions, the data is identical sample for sample.
+- **Exact replay.** The log holds every decision and the SHA-256 of the input file, and the fitted ICA is saved beside it. `eeg-copilot run FILE --decisions LOG` rebuilds the output for a reviewer or a co-author. The replayed data matches the first export to floating-point rounding.
 - **Standard outputs.** BrainVision data with BIDS derivative names, a `channels.tsv` with the status and the reason for each bad channel, a JSON sidecar, and an MNE HTML report.
 
 ## Install

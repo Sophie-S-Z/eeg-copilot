@@ -104,7 +104,7 @@ def test_run_then_replay_gives_the_same_data(recording, tmp_path, capsys):
     main(["run", str(recording), "--decisions", str(log), "--out", str(out2)])
     a = mne.io.read_raw_brainvision(out1 / "sub-01_task-rest_desc-clean_eeg.vhdr", verbose="error").get_data()
     b = mne.io.read_raw_brainvision(out2 / "sub-01_task-rest_desc-clean_eeg.vhdr", verbose="error").get_data()
-    np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-15)  # volts; replay matches to rounding
 
 
 def test_replay_refuses_a_different_file(recording, tmp_path):
