@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-planner = ["anthropic>=0.75", "pydantic>=2"]
+planner = ["anthropic>=0.108", "pydantic>=2"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
