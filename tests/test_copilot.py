@@ -1,6 +1,8 @@
 import http.client
 import json
+import sys
 import threading
+import time
 
 import mne
 import numpy as np
@@ -35,6 +37,20 @@ NAMES = [
 ]
 
 
+_GRADIENT = np.linspace(0.5, 1.5, len(NAMES))[
+    :, None
+]  # not equal on every channel, so it survives the average reference
+
+
+def _mixed(seconds: float, seed: int = 2) -> mne.io.RawArray:
+    """Random mixed sources on every channel, as a quick stand-in for EEG."""
+    rng = np.random.default_rng(seed)
+    n = int(round(seconds * SFREQ))
+    x = rng.standard_normal((len(NAMES), 4)) @ rng.standard_normal((4, n)) * 10e-6
+    x += rng.standard_normal(x.shape) * 2e-6
+    return mne.io.RawArray(x, mne.create_info(NAMES, SFREQ, "eeg"), verbose="error")
+
+
 @pytest.fixture(scope="session")
 def recording(tmp_path_factory):
     """60 s of mixed sources with one flat channel, one noisy channel and one big artifact."""
@@ -47,7 +63,7 @@ def recording(tmp_path_factory):
     x += rng.standard_normal(x.shape) * 2e-6
     x[NAMES.index("T7")] = rng.standard_normal(n) * 1e-9  # flat
     x[NAMES.index("P8")] += rng.standard_normal(n) * 60e-6  # broadband noise
-    x[:, int(30 * SFREQ) : int(31 * SFREQ)] += 5e-3  # movement artifact on every channel
+    x[:, int(30 * SFREQ) : int(31 * SFREQ)] += 5e-3 * _GRADIENT  # movement artifact, larger at the back
     raw = mne.io.RawArray(x, mne.create_info(NAMES, SFREQ, "eeg"), verbose="error")
     path = tmp_path_factory.mktemp("data") / "sub-01_task-rest_eeg.fif"
     raw.save(path, verbose="error")
@@ -83,7 +99,7 @@ def test_segments_over_merges_consecutive_windows():
     assert " on B " in segs[0]["reason"]
 
 
-def test_run_then_replay_gives_the_same_data(recording, tmp_path, capsys):
+def test_run_then_replay_gives_the_same_data(recording, tmp_path):
     out1, out2 = tmp_path / "first", tmp_path / "second"
     main(["run", str(recording), "--out", str(out1)])
     out1, out2 = out1 / "sub-01" / "eeg", out2 / "sub-01" / "eeg"  # BIDS folders for a BIDS-named input
@@ -209,3 +225,133 @@ def test_file_marks_keep_their_time_and_follow_the_review():
     assert np.isnan(kept.get_data(reject_by_annotation="NaN")[0, 550])
     dropped = pipeline.apply(raw, base | {"segments": []}, None)
     assert len(dropped.annotations) == 0
+
+
+def test_an_artifact_in_the_last_part_second_still_exports(tmp_path):
+    raw = _mixed(60.6)
+    raw._data[:, -100:] += 2e-3 * _GRADIENT
+    path = tmp_path / "tail_eeg.fif"
+    raw.save(path, verbose="error")
+    main(["run", str(path), "--out", str(tmp_path / "out"), "--no-ica"])
+    log = json.loads((tmp_path / "out" / "tail_desc-copilot_log.json").read_text())
+    last = log["decisions"]["segments"][-1]
+    assert last["onset"] + last["duration"] == pytest.approx(60.6)
+
+    # A segment drawn past the end is cut at the end too.
+    session = Session(path, tmp_path / "review")
+    session.update({"segments": [{"onset": 59.0, "duration": 10.0}]})
+    assert session.decisions["segments"][0]["duration"] == pytest.approx(1.6)
+    session.export()
+
+
+def test_segment_search_uses_the_export_reference():
+    """The export is average-referenced, so a burst that is equal on every channel is not an artifact in it."""
+    raw = _mixed(60)
+    raw._data[:, int(20 * SFREQ) : int(21 * SFREQ)] += 5e-3
+    band = raw.copy().filter(1.0, 40.0, verbose="error")
+    before, _ = detect.propose_segments(band, [], threshold=400e-6)
+    ica, _ = pipeline.fit_ica(raw, [])
+    after, _ = detect.propose_segments(band, [], ica, [], threshold=400e-6)
+    assert before == after == []
+
+
+def test_overlapping_segments_count_once(server):
+    session, port = server
+    segs = [{"onset": 0, "duration": 10}, {"onset": 5, "duration": 10}]
+    status, body = _request(port, "POST", "/api/decisions", {"segments": segs})
+    assert status == 200 and json.loads(body)["bad_seconds"] == pytest.approx(15.0)
+    report = pipeline._summary_html(session.decisions, session.fp, {}, None)
+    assert "15 s (25.0% of the recording)" in report
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"threshold_uv": -5},
+        {"threshold_uv": 0},
+        {"segments": [{"onset": -50, "duration": 1e9}]},
+        {"segments": [{"onset": 70, "duration": 1}]},
+        {"segments": [{"onset": 1, "duration": float("nan")}]},
+        {"filters": {"l_freq": 40, "h_freq": 1, "notch": []}},
+        {"filters": {"l_freq": 1, "h_freq": 500, "notch": []}},
+        {"filters": {"l_freq": None, "h_freq": None, "notch": [-50]}},
+    ],
+)
+def test_bad_decisions_get_a_clear_400(server, change):
+    session, port = server
+    before = json.dumps(session.decisions)
+    status, body = _request(port, "POST", "/api/decisions", change)
+    assert status == 400 and "Could not apply that change" in json.loads(body)["error"]
+    assert json.dumps(session.decisions) == before
+
+
+def test_signal_answers_during_a_slow_second_opinion(server, monkeypatch):
+    planner = pytest.importorskip("eegcopilot.planner")
+    _, port = server
+    monkeypatch.setattr(planner, "review", lambda ctx: (time.sleep(3), {"summary": "ok", "notes": []})[1])
+    slow = threading.Thread(target=_request, args=(port, "POST", "/api/review", {}))
+    slow.start()
+    time.sleep(0.3)
+    t = time.monotonic()
+    status, _ = _request(port, "GET", "/api/signal?start=0&dur=10&view=raw")
+    assert status == 200 and time.monotonic() - t < 1.0
+    slow.join()
+    status, body = _request(port, "GET", "/api/state")
+    assert json.loads(body)["review"]["summary"] == "ok"
+
+
+def test_second_opinion_without_the_extra_says_how_to_install(server, monkeypatch):
+    import eegcopilot
+
+    _, port = server
+    monkeypatch.delattr(eegcopilot, "planner", raising=False)
+    monkeypatch.setitem(sys.modules, "eegcopilot.planner", None)
+    status, body = _request(port, "POST", "/api/review", {})
+    assert status == 502 and "pip install" in json.loads(body)["error"]
+
+
+def _wait_for(check, timeout=10.0):
+    end = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.05)
+
+
+def test_review_screen_marks_channels_and_draws_segments(recording, tmp_path):
+    """In a real browser: click a channel name beside the traces, then drag across them to add a segment."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    session = Session(recording, tmp_path)
+    httpd = serve(session)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    errors = []
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.on("pageerror", lambda e: errors.append(e))
+        page.goto(f"http://127.0.0.1:{httpd.server_address[1]}/")
+        page.wait_for_function("document.querySelector('#scale-label').textContent.includes('µV')")
+        box = page.locator("#traces").bounding_box()
+        pitch = (box["height"] - 22 - 6) / len(NAMES)  # AXIS_H and TOP in app.js
+
+        assert "Fp1" not in session.decisions["bad_channels"]
+        page.mouse.click(box["x"] + 40, box["y"] + 6 + pitch / 2)
+        _wait_for(lambda: "Fp1" in session.decisions["bad_channels"])
+
+        page.click("button[data-step=segments]")
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(box["x"] + 300, y)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 500, y, steps=5)
+        page.mouse.up()
+        _wait_for(lambda: any(s["source"] == "manual" for s in session.decisions["segments"]))
+        browser.close()
+    httpd.shutdown()
+    assert errors == []
+
+
+def test_export_refuses_when_every_second_is_bad(server):
+    _, port = server
+    status, _ = _request(port, "POST", "/api/decisions", {"segments": [{"onset": 0, "duration": 60}]})
+    assert status == 200
+    status, body = _request(port, "POST", "/api/export", {})
+    assert status == 400 and "Every second" in json.loads(body)["error"]

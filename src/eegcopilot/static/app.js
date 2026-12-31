@@ -349,7 +349,6 @@ const fmtT = (t) => {
 };
 const fmtDur = (t) => (t < 120 ? `${t.toFixed(0)} s` : `${Math.floor(t / 60)} min ${Math.round(t % 60)} s`);
 const pct = (x) => `${(x * 100).toFixed(x < 0.1 ? 1 : 0)}%`;
-const segSeconds = () => S.decisions.segments.reduce((a, s) => a + s.duration, 0);
 
 function notesFor(step) {
   const notes = (S.review?.notes || []).filter((n) => n.step === step || (step === "export" && n.step === "filters"));
@@ -394,7 +393,7 @@ function metricText(n) {
 
 function panelSegments() {
   const d = S.decisions, segs = d.segments;
-  const total = S.fingerprint.duration_s, secs = segSeconds();
+  const total = S.fingerprint.duration_s, secs = S.bad_seconds;
   const thr = d.threshold_uv ?? 1000;
   const max = Math.max(1000, Math.ceil((thr * 3) / 50) * 50);
   const shown = segs.slice(0, 200);
@@ -484,7 +483,7 @@ function panelExport() {
       <span>Interpolate bad channels${canInterp ? "" : ". Not possible: some bad channels have no scalp position."}</span></label>
     <ul class="items">
       <li><span class="what">${d.bad_channels.length} bad channels</span><span class="why">${esc(d.bad_channels.join(", ") || "None")}</span></li>
-      <li><span class="what">${d.segments.length} bad segments</span><span class="why">${segSeconds().toFixed(0)} s marked BAD</span></li>
+      <li><span class="what">${d.segments.length} bad segments</span><span class="why">${S.bad_seconds.toFixed(0)} s marked BAD</span></li>
       <li><span class="what">${d.ica ? `${d.ica.exclude.length} components removed` : "ICA not run"}</span><span class="why">${d.ica ? esc(d.ica.exclude.map((i) => `IC${String(i).padStart(2, "0")}`).join(", ") || "None") : "The export skips ICA."}</span></li>
     </ul>
     <div class="field"><label>Output folder</label><code class="readout">${esc(S.out_dir)}</code></div>
@@ -518,7 +517,7 @@ function render() {
     else b.removeAttribute("aria-current");
   });
   $("#count-channels").textContent = d.bad_channels.length ? `${d.bad_channels.length} bad` : "";
-  $("#count-segments").textContent = d.segments.length ? pct(segSeconds() / fp.duration_s) : "";
+  $("#count-segments").textContent = d.segments.length ? pct(S.bad_seconds / fp.duration_s) : "";
   $("#count-components").textContent = d.ica ? `${d.ica.exclude.length} out` : "";
   $("#count-export").textContent = S.exported ? "Done" : "";
   $("#btn-review").disabled = !!ui.busy;

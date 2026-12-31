@@ -222,16 +222,16 @@ def window_ptp(band: mne.io.BaseRaw) -> np.ndarray:
     return ptp
 
 
-def rejection_threshold(band: mne.io.BaseRaw, good: list[str]) -> float:
+def rejection_threshold(x: mne.io.BaseRaw) -> float:
     """Global peak-to-peak limit from Autoreject (Jas et al., 2017), in volts."""
     from autoreject import get_rejection_threshold
 
-    epochs = mne.make_fixed_length_epochs(band.copy().pick(good), WINDOW_S, preload=True, verbose="error")
+    epochs = mne.make_fixed_length_epochs(x, WINDOW_S, preload=True, verbose="error")
     return float(get_rejection_threshold(epochs, ch_types="eeg", random_state=0, verbose=False)["eeg"])
 
 
-def segments_over(ptp: np.ndarray, names: list[str], threshold: float) -> list[dict]:
-    """Merge runs of 1-s windows whose worst channel passes the threshold."""
+def segments_over(ptp: np.ndarray, names: list[str], threshold: float, end: float = np.inf) -> list[dict]:
+    """Merge runs of 1-s windows whose worst channel passes the threshold. No segment goes past `end`, in s."""
     if not names or not len(ptp):
         return []
     over = ptp.max(axis=1) > threshold
@@ -248,7 +248,7 @@ def segments_over(ptp: np.ndarray, names: list[str], threshold: float) -> list[d
         segments.append(
             {
                 "onset": start * WINDOW_S,
-                "duration": (w - start) * WINDOW_S,
+                "duration": min(w * WINDOW_S, end) - start * WINDOW_S,
                 "source": "auto",
                 "reason": f"{block.max() * 1e6:.0f} µV peak-to-peak on {names[worst[1]]} "
                 f"(limit {threshold * 1e6:.0f} µV).",
@@ -268,14 +268,34 @@ def propose_segments(
     good = [n for n in eeg_names(band) if n not in set(bads)]
     if len(good) < 2:
         return [], threshold or float("inf")
-    x = band.copy().pick(good)
+    # The export is average-referenced, so the search is too, with or without ICA.
+    x = band.copy().pick(good).set_eeg_reference("average", verbose="error")
     if ica is not None:
-        x.set_eeg_reference("average", verbose="error")
         ica.apply(x, exclude=list(exclude), verbose="error")
     ptp = window_ptp(x)
     if threshold is None:
-        threshold = rejection_threshold(x, good) if len(ptp) >= 10 else float("inf")
-    return segments_over(ptp, good, threshold), threshold
+        threshold = rejection_threshold(x) if len(ptp) >= 10 else float("inf")
+    return segments_over(ptp, good, threshold, x.n_times / x.info["sfreq"]), threshold
+
+
+def clip_segments(segments: list[dict], end: float) -> list[dict]:
+    """Cut segments at the recording end, in s, and drop the ones that start after it."""
+    out = []
+    for s in segments:
+        stop = min(s["onset"] + s["duration"], end)
+        if stop > s["onset"]:
+            out.append(s | {"duration": stop - s["onset"]})
+    return out
+
+
+def bad_seconds(segments: list[dict]) -> float:
+    """Seconds inside at least one segment, so overlaps count once."""
+    total, reach = 0.0, -np.inf
+    for s in sorted(segments, key=lambda s: s["onset"]):
+        stop = s["onset"] + s["duration"]
+        total += max(0.0, stop - max(s["onset"], reach))
+        reach = max(reach, stop)
+    return total
 
 
 def file_segments(raw: mne.io.BaseRaw) -> list[dict]:

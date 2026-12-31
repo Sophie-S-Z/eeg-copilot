@@ -2,7 +2,7 @@
 
 Clean an EEG recording in a few minutes, check every choice by eye, and keep a record that replays the result exactly.
 
-eeg-copilot reads a recording and proposes bad channels, ICA components to remove and bad segments. Each proposal shows the number behind it. You accept or change each one in a local review screen, then export clean data, a report and a log. It runs on a laptop CPU and needs no account, no GPU and no internet connection.
+eeg-copilot reads a recording and proposes bad channels, ICA components to remove and bad segments. Each proposal shows the number behind it. You accept or change each one in a local review screen, then export clean data, a report and a log. It runs on a laptop CPU and needs no account and no GPU. It works offline, unless you turn on the optional Second opinion, which sends a text summary to Claude.
 
 ![The review screen with a resting-state BioSemi recording from OpenNeuro ds002778. ICA removed the blinks. Hatched windows are bad segments.](docs/review.png)
 
@@ -24,7 +24,7 @@ Python 3.10 or later.
 pip install git+https://github.com/Sophie-S-Z/eeg-copilot
 ```
 
-The install is about 400 MB, most of it MNE-Python, SciPy and ONNX Runtime for ICLabel. In our test, a 10-minute, 64-channel recording at 512 Hz took 41 s from start to export and used 1.5 GB of memory.
+The install is about 450 MB on Linux with Python 3.13, most of it SciPy, ONNX Runtime and the ICLabel model. In our test, a 10-minute, 64-channel recording at 512 Hz took 41 s from start to export and used 1.5 GB of memory.
 
 ## Use
 
@@ -75,9 +75,9 @@ The proposals use published methods with their default limits. All limits are in
 - high-frequency noise: robust z-score of the 50 Hz-and-above power ratio above 5, with line-noise harmonics left out;
 - correlation: in more than 1% of 1-second windows, no other channel correlates above 0.4. When more than half of the channels fail this test, the montage is too sparse for it, and it flags nothing.
 
-**ICA.** Extended Infomax through Picard, on the good EEG channels, high-passed at 1 Hz, average reference, fixed seed. It uses up to 30 components, and fewer when the recording is short (about 20 samples per squared component). Windows above 500 µV are left out of the fit only. Long recordings are fitted on every k-th sample, at most 60,000, which ICA allows because it does not use sample order. ICLabel (Pion-Tonachini et al., 2019) labels each component. The proposal removes eye, muscle, heart, line-noise and channel-noise components at 80% probability or more. If the file has EOG channels, components that follow them are proposed too.
+**ICA.** Extended Infomax through Picard, on the good EEG channels, high-passed at 1 Hz, average reference, fixed seed. It uses up to 30 components, and fewer when the recording is short (about 20 samples per squared component). Windows above 500 µV are left out of the fit only. Long recordings are fitted on every k-th sample, with k chosen so the fit sees fewer than 90,000 samples. ICA allows this because it does not use sample order. ICLabel (Pion-Tonachini et al., 2019) labels each component. The proposal removes eye, muscle, heart, line-noise and channel-noise components at 80% probability or more. If the file has EOG channels, components that follow them are proposed too.
 
-**Bad segments.** 1-second windows on the data after ICA. The limit is the global peak-to-peak threshold from Autoreject (Jas et al., 2017). BAD annotations that are already in the file stay.
+**Bad segments.** 1-second windows on the average-referenced data, after ICA when it ran, so the search sees the data the export writes. The limit is the global peak-to-peak threshold from Autoreject (Jas et al., 2017). BAD annotations that are already in the file stay.
 
 **Export order.** Notch and band-pass filter, average reference, ICA, interpolation of the bad channels, average reference again. The default high-pass is 0.1 Hz, so ERP work keeps its slow components. The notch is on when line noise shows in the spectrum.
 
@@ -106,6 +106,8 @@ git clone https://github.com/Sophie-S-Z/eeg-copilot && cd eeg-copilot
 pip install -e ".[dev,planner]"
 ruff check . && ruff format --check . && pytest
 ```
+
+The browser test needs Playwright (`pip install playwright && playwright install chromium`). Without it, pytest skips that test.
 
 The tests build a synthetic recording with a flat channel, a noisy channel and a movement artifact. They check the proposals, the server, the exports, and that a replay gives identical data.
 
