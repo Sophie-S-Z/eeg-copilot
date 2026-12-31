@@ -15,7 +15,7 @@ from mne.preprocessing import ICA
 from scipy.signal import welch
 
 from . import __version__
-from .detect import ARTIFACT_LABELS, LABEL_MIN_PROB, eeg_names, positioned
+from .detect import ARTIFACT_LABELS, LABEL_MIN_PROB, bad_seconds, clip_segments, eeg_names, positioned
 
 ICA_SEED = 97
 ICA_MAX_COMPONENTS = 30
@@ -124,7 +124,10 @@ def apply(raw: mne.io.BaseRaw, decisions: dict, ica: ICA | None) -> mne.io.BaseR
     # The review decides every BAD mark, including the ones that came with the file.
     ann = out.annotations
     ann.delete([i for i, d in enumerate(ann.description) if d.upper().startswith("BAD")])
-    segs = decisions["segments"]
+    end = out.n_times / out.info["sfreq"]
+    segs = clip_segments(decisions["segments"], end)
+    if bad_seconds(segs) >= end - 1 / out.info["sfreq"]:
+        raise ValueError("Every second is marked bad. Keep some data to export.")
     if segs:  # MNE keeps annotation onsets relative to the first sample time
         ann.append([s["onset"] + out.first_time for s in segs], [s["duration"] for s in segs], "BAD_copilot")
     f = decisions["filters"]
@@ -159,7 +162,7 @@ def _layout(path: Path, out_dir: Path) -> tuple[str, Path, dict]:
     return stem, folder / "eeg", ents
 
 
-def _channels_tsv(raw: mne.io.BaseRaw, clean: mne.io.BaseRaw, decisions: dict, reasons: dict) -> str:
+def _channels_tsv(clean: mne.io.BaseRaw, decisions: dict, reasons: dict) -> str:
     rows = ["name\ttype\tunits\tstatus\tstatus_description"]
     bads = set(decisions["bad_channels"])
     for name, kind in zip(clean.ch_names, clean.get_channel_types(), strict=True):
@@ -198,7 +201,7 @@ def _summary_html(decisions: dict, fp: dict, reasons: dict, comps: list[dict] | 
         )
         or "<tr><td colspan=2>None</td></tr>"
     )
-    seg_s = sum(s["duration"] for s in decisions["segments"])
+    seg_s = bad_seconds(decisions["segments"])
     ica = decisions["ica"]
     removed = ""
     if ica and comps:
@@ -248,7 +251,7 @@ def export(
     with warnings.catch_warnings():  # pybv warns that trigger and misc channels have no voltage unit
         warnings.simplefilter("ignore", UserWarning)
         mne.export.export_raw(files["data"], clean, fmt="brainvision", overwrite=True, verbose="error")
-    files["channels"].write_text(_channels_tsv(raw, clean, decisions, reasons))
+    files["channels"].write_text(_channels_tsv(clean, decisions, reasons))
     files["channels"].with_suffix(".json").write_text(
         json.dumps(
             {"Description": "Channel status after review. status_description gives the reason for each bad channel."},

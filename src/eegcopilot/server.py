@@ -7,6 +7,7 @@ import io
 import json
 import math
 import threading
+import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,13 @@ STATIC = Path(__file__).parent / "static"
 MAX_POINTS = 2000
 MAX_WINDOW_S = 60.0
 _TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+
+
+def _finite(value) -> float:
+    x = float(value)
+    if not math.isfinite(x):
+        raise ValueError(f"{value!r} is not a finite number.")
+    return x
 
 
 class Session:
@@ -53,6 +61,7 @@ class Session:
             "fingerprint": self.fp,
             "proposals": self.proposals,
             "decisions": self.decisions,
+            "bad_seconds": detect.bad_seconds(self.decisions["segments"]),
             "components": self.components,
             "positions": sorted(detect.positioned(self.raw) & set(self.names)),
             "review": self.review,
@@ -79,40 +88,58 @@ class Session:
         kept = [s for s in d["segments"] if s["source"] != "auto"]
         d["segments"] = sorted(kept + segs, key=lambda s: s["onset"])
 
+    def _check_segments(self, segments: list[dict]) -> list[dict]:
+        end = self.raw.n_times / self.raw.info["sfreq"]
+        out = []
+        for s in segments:
+            onset, duration = _finite(s["onset"]), _finite(s["duration"])
+            if not 0 <= onset < end or duration <= 0:
+                raise ValueError(f"a segment must start between 0 and {end:g} s and last more than 0 s.")
+            out.append(
+                {
+                    "onset": onset,
+                    "duration": duration,
+                    "source": s.get("source", "manual"),
+                    "reason": s.get("reason", "Marked in review."),
+                }
+            )
+        return sorted(detect.clip_segments(out, end), key=lambda s: s["onset"])
+
+    def _check_filters(self, f: dict) -> dict:
+        nyq = self.raw.info["sfreq"] / 2
+        l_freq, h_freq = (None if f.get(k) in (None, "") else _finite(f[k]) for k in ("l_freq", "h_freq"))
+        notch = [_finite(x) for x in f.get("notch") or []]
+        for name, v in (("high-pass", l_freq), ("low-pass", h_freq)):
+            if v is not None and not 0 < v < nyq:
+                raise ValueError(f"the {name} must be above 0 and below {nyq:g} Hz. Leave it empty for none.")
+        if l_freq and h_freq and l_freq >= h_freq:
+            raise ValueError("the high-pass must be below the low-pass.")
+        if any(not 0 < x < nyq for x in notch):
+            raise ValueError(f"notch frequencies must be above 0 and below {nyq:g} Hz.")
+        return {"l_freq": l_freq, "h_freq": h_freq, "notch": notch}
+
     def update(self, body: dict) -> None:
         d = self.decisions
+        # Check every value first, so a bad one changes nothing.
+        segments = self._check_segments(body["segments"]) if "segments" in body else None
+        filters = self._check_filters(body["filters"]) if "filters" in body else None
+        if "threshold_uv" in body and not _finite(body["threshold_uv"]) > 0:
+            raise ValueError("the peak-to-peak limit must be above 0 µV.")
         if "bad_channels" in body:
             bads = [n for n in self.names if n in set(body["bad_channels"])]
             if bads != d["bad_channels"]:
                 d["bad_channels"] = bads
                 self._drop_ica()
                 self._resegment(d["threshold_uv"])
-        if "segments" in body:
-            d["segments"] = sorted(
-                (
-                    {
-                        "onset": float(s["onset"]),
-                        "duration": float(s["duration"]),
-                        "source": s.get("source", "manual"),
-                        "reason": s.get("reason", "Marked in review."),
-                    }
-                    for s in body["segments"]
-                    if float(s["duration"]) > 0
-                ),
-                key=lambda s: s["onset"],
-            )
+        if segments is not None:
+            d["segments"] = segments
         if "exclude" in body and self.ica is not None:
             d["ica"]["exclude"] = sorted(int(i) for i in body["exclude"])
             self._resegment(d["threshold_uv"])
         if "threshold_uv" in body:
             self._resegment(float(body["threshold_uv"]))
-        if "filters" in body:
-            f = body["filters"]
-            d["filters"] = {
-                "l_freq": float(f["l_freq"]) if f.get("l_freq") else None,
-                "h_freq": float(f["h_freq"]) if f.get("h_freq") else None,
-                "notch": [float(x) for x in f.get("notch") or []],
-            }
+        if filters is not None:
+            d["filters"] = filters
         if "interpolate" in body:
             d["interpolate"] = bool(body["interpolate"])
         self.exported = None
@@ -191,7 +218,7 @@ class Session:
             "current_bad_channels": d["bad_channels"],
             "bad_segments": {
                 "count": len(d["segments"]),
-                "seconds": sum(s["duration"] for s in d["segments"]),
+                "seconds": detect.bad_seconds(d["segments"]),
                 "threshold_uv": d["threshold_uv"],
             },
             "filters": d["filters"],
@@ -250,7 +277,10 @@ def make_handler(session: Session):
                     return self._send(200, Path(session.exported["report"]).read_bytes(), "text/html")
             except (ValueError, IndexError) as e:
                 return self._fail(str(e))
-            except Exception as e:
+            except ConnectionError:  # the browser dropped the request, for example a newer scroll replaced it
+                return None
+            except Exception as e:  # keep the screen usable, say what failed, and keep the trace in the terminal
+                traceback.print_exc()
                 return self._fail(f"{type(e).__name__}: {e}", HTTPStatus.INTERNAL_SERVER_ERROR)
             name = "index.html" if url.path == "/" else url.path.lstrip("/")
             file = (STATIC / name).resolve()
@@ -267,6 +297,14 @@ def make_handler(session: Session):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
+                if self.path == "/api/review":
+                    # The call to Claude can take a minute, so the signal view must not wait for it.
+                    with session.lock:
+                        context = session.planner_context()
+                    result = _second_opinion(context)
+                    with session.lock:
+                        session.review = result
+                        return self._json(session.state())
                 with session.lock:
                     if self.path == "/api/decisions":
                         session.update(body)
@@ -274,10 +312,6 @@ def make_handler(session: Session):
                         session.fit_ica()
                     elif self.path == "/api/export":
                         session.export()
-                    elif self.path == "/api/review":
-                        from . import planner
-
-                        session.review = planner.review(session.planner_context())
                     else:
                         return self._fail("Not found.", HTTPStatus.NOT_FOUND)
                     return self._json(session.state())
@@ -285,10 +319,21 @@ def make_handler(session: Session):
                 return self._fail(str(e), HTTPStatus.BAD_GATEWAY)
             except (ValueError, KeyError, TypeError) as e:
                 return self._fail(f"Could not apply that change: {e}")
-            except Exception as e:  # keep the screen usable and say what failed
+            except ConnectionError:  # the browser dropped the request, for example a newer scroll replaced it
+                return None
+            except Exception as e:  # keep the screen usable, say what failed, and keep the trace in the terminal
+                traceback.print_exc()
                 return self._fail(f"{type(e).__name__}: {e}", HTTPStatus.INTERNAL_SERVER_ERROR)
 
     return Handler
+
+
+def _second_opinion(context: dict) -> dict:
+    try:
+        from . import planner
+    except ImportError as e:
+        raise RuntimeError("Second opinion needs the optional extra: pip install 'eeg-copilot[planner]'.") from e
+    return planner.review(context)
 
 
 def serve(session: Session, port: int = 0) -> ThreadingHTTPServer:
