@@ -362,3 +362,27 @@ def test_export_refuses_when_every_second_is_bad(server):
     assert status == 200
     status, body = _request(port, "POST", "/api/export", {})
     assert status == 400 and "Every second" in json.loads(body)["error"]
+
+
+def test_component_choices_must_name_real_components(server):
+    session, port = server
+    assert _request(port, "POST", "/api/ica", {})[0] == 200
+    before = json.dumps(session.decisions)
+    for exclude in ([99], [-1], [1.5]):
+        status, _ = _request(port, "POST", "/api/decisions", {"exclude": exclude})
+        assert status == 400
+        assert json.dumps(session.decisions) == before
+    assert _request(port, "GET", "/api/topomap/-1")[0] == 400
+
+
+def test_an_export_failure_is_a_server_error_with_its_cause(server, monkeypatch):
+    session, port = server
+
+    def fail():
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(session, "export", fail)
+    status, body = _request(port, "POST", "/api/export", {})
+    assert status == 500
+    assert json.loads(body)["error"] == "RuntimeError: disk full"
+
