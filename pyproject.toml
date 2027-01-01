@@ -7,7 +7,7 @@ name = "eeg-copilot"
 version = "0.1.0"
 description = "Review proposed bad channels, segments and ICA components, then export clean EEG with a full record."
 readme = "README.md"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 requires-python = ">=3.10"
 authors = [{ name = "Sophie Zhang" }]
 keywords = ["EEG", "MNE", "preprocessing", "ICA", "BIDS"]
