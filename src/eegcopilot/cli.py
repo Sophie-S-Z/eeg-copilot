@@ -57,6 +57,7 @@ def run(args) -> None:
             if saved.exists():
                 ica = mne.preprocessing.read_ica(saved, verbose="error")
             else:
+                print(f"{saved.name} is missing, so the replay fits ICA again with the logged seed.", file=sys.stderr)
                 ica, _ = pipeline.fit_ica(raw, decisions["bad_channels"], seed=decisions["ica"]["random_state"])
     else:
         bads = [c["name"] for c in a["channels"]]
@@ -83,8 +84,9 @@ def run(args) -> None:
     files = pipeline.export(path, raw, decisions, ica, out, a["fingerprint"], a, comps)
     removed = len(decisions["ica"]["exclude"]) if decisions["ica"] else 0
     print(
-        f"{path.name}: {len(decisions['bad_channels'])} bad channels, "
-        f"{len(decisions['segments'])} bad segments, {removed} components removed."
+        f"{path.name}: {pipeline.plural(len(decisions['bad_channels']), 'bad channel')}, "
+        f"{pipeline.plural(len(decisions['segments']), 'bad segment')}, "
+        f"{pipeline.plural(removed, 'component')} removed."
     )
     for kind, f in files.items():
         print(f"  {kind:<9}{f}")
@@ -96,7 +98,9 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("review", help="open the review screen in your browser")
     p.add_argument("file", help="EEG file (EDF, BDF, BrainVision, EEGLAB, FIF and more)")
-    p.add_argument("--out", help="output folder (default: derivatives/eeg-copilot beside the file)")
+    p.add_argument(
+        "--out", help="output folder (default: derivatives/eeg-copilot in the BIDS dataset or beside the file)"
+    )
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p.add_argument("--no-browser", action="store_true", help="print the address and do not open a browser")
     p.set_defaults(func=review)
@@ -104,7 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("run", help="clean without review: accept proposals or replay a log")
     p.add_argument("file", help="EEG file")
     p.add_argument("--decisions", help="a *_desc-copilot_log.json from an earlier review to replay")
-    p.add_argument("--out", help="output folder (default: replay/ beside the log)")
+    p.add_argument("--out", help="output folder (default: as for review, or replay/ beside the log)")
     p.add_argument("--no-ica", action="store_true", help="skip ICA when accepting proposals")
     p.set_defaults(func=run)
 

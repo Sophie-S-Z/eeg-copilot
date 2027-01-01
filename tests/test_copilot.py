@@ -386,3 +386,24 @@ def test_an_export_failure_is_a_server_error_with_its_cause(server, monkeypatch)
     assert status == 500
     assert json.loads(body)["error"] == "RuntimeError: disk full"
 
+
+def test_replay_warns_when_the_saved_ica_is_missing(recording, tmp_path, capsys):
+    main(["run", str(recording), "--out", str(tmp_path / "first")])
+    folder = tmp_path / "first" / "sub-01" / "eeg"
+    (folder / "sub-01_task-rest_desc-copilot_ica.fif").unlink()
+    capsys.readouterr()
+    main(["run", str(recording), "--decisions", str(folder / "sub-01_task-rest_desc-copilot_log.json")])
+    assert "fits ICA again" in capsys.readouterr().err
+
+
+def test_sidecar_and_summary_without_filters_or_with_one_segment(recording):
+    raw = detect.load(recording)
+    decisions = {
+        "bad_channels": ["T7"],
+        "segments": [{"onset": 1.0, "duration": 2.0}],
+        "filters": {"l_freq": None, "h_freq": None, "notch": []},
+        "ica": None,
+    }
+    assert pipeline._sidecar(raw, decisions, "rest")["SoftwareFilters"] == "n/a"
+    fp = detect.fingerprint(recording, raw, None, "0" * 64)
+    assert "<p>1 bad segment, 2 s" in pipeline._summary_html(decisions, fp, {}, None)
