@@ -121,4 +121,4 @@ The tests build a synthetic recording with a flat channel, a noisy channel and a
 
 ## License
 
-MIT
+The code is under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, change and share it for research, teaching and other noncommercial purposes. Commercial use needs written permission from the author.

@@ -118,6 +118,12 @@ class Session:
             raise ValueError(f"notch frequencies must be above 0 and below {nyq:g} Hz.")
         return {"l_freq": l_freq, "h_freq": h_freq, "notch": notch}
 
+    def _check_exclude(self, exclude: list) -> list[int]:
+        n = self.ica.n_components_
+        if any(i != int(i) or not 0 <= i < n for i in exclude):
+            raise ValueError(f"components are numbered 0 to {n - 1}.")
+        return sorted({int(i) for i in exclude})
+
     def update(self, body: dict) -> None:
         d = self.decisions
         # Check every value first, so a bad one changes nothing.
@@ -125,6 +131,7 @@ class Session:
         filters = self._check_filters(body["filters"]) if "filters" in body else None
         if "threshold_uv" in body and not _finite(body["threshold_uv"]) > 0:
             raise ValueError("the peak-to-peak limit must be above 0 µV.")
+        exclude = self._check_exclude(body["exclude"]) if "exclude" in body and self.ica is not None else None
         if "bad_channels" in body:
             bads = [n for n in self.names if n in set(body["bad_channels"])]
             if bads != d["bad_channels"]:
@@ -133,8 +140,8 @@ class Session:
                 self._resegment(d["threshold_uv"])
         if segments is not None:
             d["segments"] = segments
-        if "exclude" in body and self.ica is not None:
-            d["ica"]["exclude"] = sorted(int(i) for i in body["exclude"])
+        if exclude is not None:
+            d["ica"]["exclude"] = exclude
             self._resegment(d["threshold_uv"])
         if "threshold_uv" in body:
             self._resegment(float(body["threshold_uv"]))
@@ -185,6 +192,10 @@ class Session:
         }
 
     def topomap(self, index: int) -> bytes:
+        if self.ica is None:
+            raise ValueError("ICA has not run.")
+        if not 0 <= index < self.ica.n_components_:
+            raise ValueError(f"components are numbered 0 to {self.ica.n_components_ - 1}.")
         if index not in self.topomaps:
             import matplotlib
 
@@ -269,7 +280,7 @@ def make_handler(session: Session):
                         return self._json(
                             session.signal(float(q.get("start", 0)), float(q.get("dur", 10)), q.get("view", "raw"))
                         )
-                if url.path.startswith("/api/topomap/") and session.ica is not None:
+                if url.path.startswith("/api/topomap/"):
                     with session.lock:
                         png = session.topomap(int(url.path.rsplit("/", 1)[1]))
                     return self._send(200, png, "image/png")
@@ -301,7 +312,10 @@ def make_handler(session: Session):
                     # The call to Claude can take a minute, so the signal view must not wait for it.
                     with session.lock:
                         context = session.planner_context()
-                    result = _second_opinion(context)
+                    try:
+                        result = _second_opinion(context)
+                    except RuntimeError as e:  # a plain message about the Claude call
+                        return self._fail(str(e), HTTPStatus.BAD_GATEWAY)
                     with session.lock:
                         session.review = result
                         return self._json(session.state())
@@ -315,8 +329,6 @@ def make_handler(session: Session):
                     else:
                         return self._fail("Not found.", HTTPStatus.NOT_FOUND)
                     return self._json(session.state())
-            except RuntimeError as e:
-                return self._fail(str(e), HTTPStatus.BAD_GATEWAY)
             except (ValueError, KeyError, TypeError) as e:
                 return self._fail(f"Could not apply that change: {e}")
             except ConnectionError:  # the browser dropped the request, for example a newer scroll replaced it

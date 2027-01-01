@@ -27,6 +27,10 @@ ICA_MIN_S = 30.0
 PSD_BAND = (1.0, 45.0)
 
 
+def plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
 def ica_input(raw: mne.io.BaseRaw, bads: list[str]) -> mne.io.BaseRaw:
     """The copy ICA sees: good EEG, 1 Hz high-pass, average reference, file BAD marks kept."""
     names = [n for n in eeg_names(raw) if n not in bads]
@@ -180,13 +184,13 @@ def _channels_tsv(clean: mne.io.BaseRaw, decisions: dict, reasons: dict) -> str:
 
 def _sidecar(raw: mne.io.BaseRaw, decisions: dict, task: str) -> dict:
     f = decisions["filters"]
-    filters = {"HighPass": f["l_freq"], "LowPass": f["h_freq"], "Notch": f["notch"]}
+    filters = {k: v for k, v in {"HighPass": f["l_freq"], "LowPass": f["h_freq"], "Notch": f["notch"]}.items() if v}
     return {
         "TaskName": task,
         "Description": "Cleaned with eeg-copilot after review. Decisions and reasons are in the desc-copilot log.",
         "SamplingFrequency": raw.info["sfreq"],
         "EEGReference": "average",
-        "SoftwareFilters": {"FIR (MNE-Python, zero-phase)": {k: v for k, v in filters.items() if v}},
+        "SoftwareFilters": {"FIR (MNE-Python, zero-phase)": filters} if filters else "n/a",
         "PowerLineFrequency": (f["notch"] or ["n/a"])[0],
         "RecordingDuration": round(float(raw.times[-1]), 3),
     }
@@ -220,7 +224,7 @@ def _summary_html(decisions: dict, fp: dict, reasons: dict, comps: list[dict] | 
         f"<p>{esc(fp['file'])}: {fp['duration_s']} s at {fp['sfreq']:g} Hz. "
         f"SHA-256 {fp['sha256'][:16]}…</p>"
         f"<h4>Bad channels</h4><table><tr><th>Channel</th><th>Reason</th></tr>{bad_rows}</table>"
-        f"<p>{len(decisions['segments'])} bad segments, {seg_s:.0f} s "
+        f"<p>{plural(len(decisions['segments']), 'bad segment')}, {seg_s:.0f} s "
         f"({seg_s / max(fp['duration_s'], 1e-9):.1%} of the recording).</p>{removed}"
     )
 
