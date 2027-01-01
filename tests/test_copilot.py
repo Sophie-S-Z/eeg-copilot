@@ -344,6 +344,13 @@ def test_review_screen_marks_channels_and_draws_segments(recording, tmp_path):
         page.mouse.move(box["x"] + 500, y, steps=5)
         page.mouse.up()
         _wait_for(lambda: any(s["source"] == "manual" for s in session.decisions["segments"]))
+
+        # ICA waits for the changes queued before it, so a late channel change cannot throw the new fit away.
+        page.click("button[data-step=components]")
+        page.evaluate("change({ threshold_uv: 150 }); toggleChannel('Fp2'); document.querySelector('#btn-ica').click()")
+        page.wait_for_selector(".comp")
+        _wait_for(lambda: session.ica is not None and "Fp2" in session.decisions["bad_channels"])
+        assert page.evaluate("[fmtT(16), fmtT(119.97), fmtDur(179.6)]") == ["0:16.0", "2:00.0", "3 min 0 s"]
         browser.close()
     httpd.shutdown()
     assert errors == []

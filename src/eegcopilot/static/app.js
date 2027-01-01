@@ -35,10 +35,11 @@ async function act(path, body, busy) {
     loadSignal();
   }
 }
-// Changes run one at a time. Each body is built when its turn comes, from the newest state,
+// Changes, ICA and export run one at a time. Each body is built when its turn comes, from the newest state,
 // so quick clicks do not undo each other.
 let queue = Promise.resolve();
-const change = (make) => (queue = queue.then(() => act("/api/decisions", typeof make === "function" ? make() : make)));
+const enqueue = (path, make, busy) => (queue = queue.then(() => act(path, typeof make === "function" ? make() : make, busy)));
+const change = (make) => enqueue("/api/decisions", make);
 
 let sigCtl = null;
 async function loadSignal() {
@@ -344,10 +345,14 @@ function setView(v) {
 /* ---------- panel ---------- */
 
 const fmtT = (t) => {
-  const m = Math.floor(t / 60), s = t - m * 60;
-  return m ? `${m}:${s.toFixed(1).padStart(4, "0")}` : `${s.toFixed(1)} s`;
+  const tenths = Math.round(t * 10), m = Math.floor(tenths / 600);
+  return `${m}:${((tenths - m * 600) / 10).toFixed(1).padStart(4, "0")}`;
 };
-const fmtDur = (t) => (t < 120 ? `${t.toFixed(0)} s` : `${Math.floor(t / 60)} min ${Math.round(t % 60)} s`);
+const fmtDur = (t) => {
+  const s = Math.round(t);
+  return s < 120 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+};
+const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const pct = (x) => `${(x * 100).toFixed(x < 0.1 ? 1 : 0)}%`;
 
 function notesFor(step) {
@@ -406,7 +411,7 @@ function panelSegments() {
   return `
     <div>
       <h2>Segments</h2>
-      <p class="lede">${segs.length} segments, ${secs.toFixed(0)} s or ${pct(secs / total)} of the recording, are marked BAD in the output.
+      <p class="lede">${plural(segs.length, "segment")}, ${secs.toFixed(0)} s or ${pct(secs / total)} of the recording, are marked BAD in the output.
       ${d.ica ? "The search ran on the data after ICA, so corrected blinks do not count." : ""}</p>
     </div>
     ${d.ica ? "" : `<p class="notice">ICA has not run. Blinks will show up here as segments. Run ICA in step 2 to correct them instead of cutting them.</p>`}
@@ -482,9 +487,9 @@ function panelExport() {
     <label class="check"><input id="f-i" type="checkbox" ${d.interpolate && canInterp ? "checked" : ""} ${canInterp ? "" : "disabled"}>
       <span>Interpolate bad channels${canInterp ? "" : ". Not possible: some bad channels have no scalp position."}</span></label>
     <ul class="items">
-      <li><span class="what">${d.bad_channels.length} bad channels</span><span class="why">${esc(d.bad_channels.join(", ") || "None")}</span></li>
-      <li><span class="what">${d.segments.length} bad segments</span><span class="why">${S.bad_seconds.toFixed(0)} s marked BAD</span></li>
-      <li><span class="what">${d.ica ? `${d.ica.exclude.length} components removed` : "ICA not run"}</span><span class="why">${d.ica ? esc(d.ica.exclude.map((i) => `IC${String(i).padStart(2, "0")}`).join(", ") || "None") : "The export skips ICA."}</span></li>
+      <li><span class="what">${plural(d.bad_channels.length, "bad channel")}</span><span class="why">${esc(d.bad_channels.join(", ") || "None")}</span></li>
+      <li><span class="what">${plural(d.segments.length, "bad segment")}</span><span class="why">${S.bad_seconds.toFixed(0)} s marked BAD</span></li>
+      <li><span class="what">${d.ica ? `${plural(d.ica.exclude.length, "component")} removed` : "ICA not run"}</span><span class="why">${d.ica ? esc(d.ica.exclude.map((i) => `IC${String(i).padStart(2, "0")}`).join(", ") || "None") : "The export skips ICA."}</span></li>
     </ul>
     <div class="field"><label>Output folder</label><code class="readout">${esc(S.out_dir)}</code></div>
     <button class="primary wide" id="btn-export" ${ui.busy ? "disabled" : ""}>${ui.busy === "export" ? "Exporting…" : S.exported ? "Export again" : "Export cleaned data"}</button>
@@ -500,7 +505,7 @@ function renderToolbar() {
   });
   document.querySelectorAll("[data-dur]").forEach((b) => b.setAttribute("aria-checked", Number(b.dataset.dur) === ui.dur));
   $("#scale-label").textContent = !ui.scale ? "" : ui.view === "sources" ? "Components, scaled to fit" : `${ui.scale} µV per row`;
-  $("#hint").textContent = ui.step === "segments" ? "Drag to add a segment" : "Click a name to mark it bad";
+  $("#hint").textContent = ui.step === "segments" ? "Drag to add a segment" : ui.view === "sources" ? "Click a name to remove it" : "Click a name to mark it bad";
 }
 
 function render() {
@@ -543,9 +548,9 @@ function setupPanel() {
     } else if (t.dataset.goto) {
       goStep(t.dataset.goto);
     } else if (t.id === "btn-ica") {
-      act("/api/ica", {}, "ica");
+      enqueue("/api/ica", {}, "ica");
     } else if (t.id === "btn-export") {
-      act("/api/export", {}, "export").then((ok) => ok && toast("Exported."));
+      enqueue("/api/export", {}, "export").then((ok) => ok && toast("Exported."));
     }
   });
   panel.addEventListener("input", (e) => {
@@ -594,8 +599,12 @@ function setupBar() {
     $("#dlg-fingerprint").showModal();
   });
   $("#btn-copy").addEventListener("click", async () => {
-    await navigator.clipboard.writeText($("#fingerprint-text").textContent);
-    toast("Fingerprint copied.");
+    try {
+      await navigator.clipboard.writeText($("#fingerprint-text").textContent);
+      toast("Fingerprint copied.");
+    } catch {
+      toast("The browser did not allow copying. Select the text and copy it instead.", true);
+    }
   });
   $("#btn-review").addEventListener("click", () => act("/api/review", {}, "review").then((ok) => ok && toast("Second opinion added to each step.")));
   window.addEventListener("resize", () => draw());
